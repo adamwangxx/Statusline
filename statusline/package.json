@@ -1,0 +1,8 @@
+{
+	"name": "agy-statusline",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "node --test statusline.test.ts"
+	}
+}
