@@ -13,6 +13,7 @@ import {
 	renderLines,
 	sanitizeDisplay,
 	selectQuotaBuckets,
+	shortModelName,
 	truncateCell,
 	type StatusInput,
 } from "./statusline.ts";
@@ -170,6 +171,21 @@ test("selectQuotaBuckets matches active model family and separates 5h and weekly
 		}),
 		undefined,
 	);
+	// Non-Gemini models (e.g. Claude) read the shared `3p-*` buckets.
+	assert.deepEqual(
+		selectQuotaBuckets({
+			model: { id: "Claude Sonnet 5.5 (Medium)", display_name: "Claude Sonnet 5.5 (Medium)" },
+			quota: {
+				"3p-5h": { remaining_fraction: 0.5, reset_in_seconds: 100 },
+				"3p-weekly": { remaining_fraction: 0.7, reset_in_seconds: 200 },
+				"gemini-5h": { remaining_fraction: 0.9 },
+			},
+		}),
+		{
+			primary: { bucket: "3p-5h", fraction: 0.5, resetInSeconds: 100 },
+			weekly: { bucket: "3p-weekly", fraction: 0.7, resetInSeconds: 200 },
+		},
+	);
 	// Generic pool buckets apply to any model.
 	assert.equal(
 		selectQuotaBuckets({
@@ -211,14 +227,14 @@ test("renderLines draws all segments across two rows when there is room", () => 
 	const [raw1, raw2] = renderLines(SAMPLE, PROBES, 140);
 	const line1 = strip(raw1);
 	const line2 = strip(raw2);
-	for (const part of ["/tmp/proj", "main", "!2", "N 24.16.0", "[████▌░░░░░░░]", "37.5%", "75k/200k"]) {
+	for (const part of ["proj", "main", "!2", "N 24.16.0", "[████▌░░░░░░░]", "37.5%", "75k/200k"]) {
 		assert.ok(line1.includes(part), `line1 lacks ${part}: ${line1}`);
 	}
-	for (const part of ["Gemini 4 Neon", "xhigh", "NORMAL", "auto", "sandbox", "1 subagent", "2 tasks", "1.9k", "90.0%", "87% 20m · 95%"]) {
+	assert.ok(!line1.includes("/tmp/proj"), line1);
+	for (const part of ["Gemini 4 Neon", "xhigh", "NORMAL", "auto", "sandbox", "1 subagent", "2 tasks", "90.0%", "87% 20m · 95% 1d"]) {
 		assert.ok(line2.includes(part), `line2 lacks ${part}: ${line2}`);
 	}
-	// Weekly reset countdown (1d for 86400s) is intentionally omitted.
-	assert.ok(!line2.includes("1d"), line2);
+	assert.ok(!line2.includes("1.9k"), line2);
 	// Model + effort anchor the left of row two, matching Pi's footer.
 	assert.ok(line2.indexOf("Gemini 4 Neon") < line2.indexOf("NORMAL") && line2.indexOf("NORMAL") < line2.indexOf("auto"), line2);
 	// Duplicate effort suffix in display_name is stripped when effort is shown separately.
@@ -242,8 +258,8 @@ test("line 1 sheds in the exact order shared with Pi's footer (STYLE.md §3.11)"
 });
 
 test("line 2 drops stats from the right before left metadata, keeping the model name last", () => {
-	// quota, cache hit, output, tasks, subagents, sandbox, mode, vim, effort, model.
-	const order = ["87% 20m · 95%", "90.0%", "1.9k", "2 tasks", "1 subagent", "sandbox", "auto", "NORMAL", "xhigh", "Gemini 4 Neon"];
+	// quota, cache hit, tasks, subagents, sandbox, mode, vim, effort, model.
+	const order = ["87% 20m · 95% 1d", "90.0%", "2 tasks", "1 subagent", "sandbox", "auto", "NORMAL", "xhigh", "Gemini 4 Neon"];
 	for (let width = 20; width <= 140; width++) {
 		const [, raw2] = renderLines(SAMPLE, PROBES, width);
 		const line2 = strip(raw2);
@@ -261,11 +277,11 @@ test("long cwd and branch are cut with the ellipsis Pi and Claude use", () => {
 	const longBranch = { ...GIT, branch: "feature/very-long-branch-name" };
 	const [raw1] = renderLines(SAMPLE, { cwd: "/tmp/aaa/bbb/ccc/ddd/eee/fff/project", git: longBranch }, 140);
 	const wide = strip(raw1);
-	assert.ok(wide.includes("feature/very-long-b… ") && wide.includes("/…/ccc/") && !wide.includes("..."), wide);
-	// At width 30, maxCwd is floor(30 * 0.4) = 12: not even the last directory fits behind the head.
+	assert.ok(wide.includes("feature/very-long-b… ") && wide.includes("project") && !wide.includes("/fff/"), wide);
+	// At width 30, maxCwd is floor(30 * 0.4) = 12: long basename is truncated.
 	const [rawNarrow] = renderLines({}, { cwd: "/tmp/x/averyverylongname" }, 30);
-	assert.ok(strip(rawNarrow).includes("averyverylo…") && !strip(rawNarrow).includes("/…/"), rawNarrow);
-	// Basename wider than the cut path: the cut path stays instead of widening.
+	assert.ok(strip(rawNarrow).includes("averyverylo…") && !strip(rawNarrow).includes("/tmp/"), rawNarrow);
+	// Basename wider than maxCwd: the cut basename stays instead of widening.
 	const [longBase] = renderLines(SAMPLE, { cwd: "/tmp/x/averyverylongname-project", git: GIT }, 40);
 	assert.ok(strip(longBase).includes("averyverylongna…") && !strip(longBase).includes("-project") && strip(longBase).includes("main"), longBase);
 });
@@ -276,13 +292,13 @@ test("UU Remote's terminal drops Nerd glyphs and their gaps on both rows", () =>
 		const [raw1, raw2] = renderLines(SAMPLE, PROBES, 140);
 		const [l1, r1] = strip(raw1).split(/ {2,}/);
 		const [l2, r2] = strip(raw2).split(/ {2,}/);
-		assert.equal(l1, "/tmp/proj main [!2] 24.16.0");
+		assert.equal(l1, "proj main [!2] 24.16.0");
 		assert.equal(r1, "[████▌░░░░░░░] 37.5% · 75k/200k");
 		assert.equal(l2, "Gemini 4 Neon · xhigh · NORMAL · auto · sandbox · 1 subagent · 2 tasks");
-		assert.equal(r2, "1.9k | 90.0% | 87% 20m · 95%");
+		assert.equal(r2, "90.0% | 87% 20m · 95% 1d");
 		// Without its icon a runtime with no version shows nothing.
 		const [noVer] = renderLines(SAMPLE, { ...PROBES, runtime: { name: "nodejs", symbol: "N" } }, 140);
-		assert.ok(strip(noVer).startsWith("/tmp/proj main [!2]  "), noVer);
+		assert.ok(strip(noVer).startsWith("proj main [!2]  "), noVer);
 	} finally {
 		delete process.env.UUYC_IN_MUX;
 	}
@@ -322,7 +338,7 @@ test("cache hit hides before first cache read, then shows genuine 0% miss, and q
 	);
 	assert.ok(strip(elapsed).endsWith("83%"), elapsed);
 
-	// Weekly quota keeps its own threshold colour and never appends a reset duration.
+	// Weekly quota keeps its own threshold colour and also appends its reset duration.
 	const [, lowWeekly] = renderLines(
 		{
 			...SAMPLE,
@@ -335,9 +351,8 @@ test("cache hit hides before first cache read, then shows genuine 0% miss, and q
 		140,
 		now,
 	);
-	assert.ok(strip(lowWeekly).endsWith("85% 1h · 12%"), lowWeekly);
+	assert.ok(strip(lowWeekly).endsWith("85% 1h · 12% 2d"), lowWeekly);
 	assert.ok(lowWeekly.includes("\x1b[31m12%\x1b[39m"), "low weekly quota renders in error red");
-	assert.ok(!strip(lowWeekly).includes("2d"), lowWeekly);
 });
 
 test("empty Go non-omitempty strings fall back cleanly and unknown context_window_size hides 0.0% bar", () => {
@@ -483,4 +498,72 @@ test("script exits 0 and prints the error on bad input so agy does not auto-disa
 	const result = run("not json", tmpdir());
 	assert.equal(result.status, 0);
 	assert.match(result.stdout, /^ statusline error: /);
+});
+
+test("shortModelName simplifies display names and kebab-case model IDs", () => {
+	assert.equal(shortModelName("Gemini 4 Neon (High)"), "Neon");
+	assert.equal(shortModelName("gemini-4-neon-high"), "Neon");
+	assert.equal(shortModelName("Gemini 4 Hydrogen (Medium)"), "Hydrogen");
+	assert.equal(shortModelName("gemini-4-hydrogen"), "Hydrogen");
+	assert.equal(shortModelName("Claude Sonnet 5.5 (Medium)"), "Sonnet 5.5");
+	assert.equal(shortModelName("claude-sonnet-5-5-medium"), "Sonnet 5.5");
+	assert.equal(shortModelName("Claude Opus 5.5 (High)"), "Opus 5.5");
+	assert.equal(shortModelName("claude-opus-5-5@default"), "Opus 5.5");
+	assert.equal(shortModelName("Gemini 3.8 Flash (High)"), "3.8 Flash");
+	assert.equal(shortModelName("Hydrogen"), "Hydrogen");
+});
+
+test("renderLines formats Orchestrator mode with planner -> executor arrow", () => {
+	const orchInput: StatusInput = {
+		model: { id: "orchestrator-neon", display_name: "Orchestrator (Neon)", effort: "high" },
+		cycle_mode: "auto",
+	};
+	const [, configured] = renderLines(
+		orchInput,
+		{ cwd: "/tmp", orchestrator: { planner: "Gemini 4 Neon (High)", executor: "Gemini 4 Hydrogen (Medium)" } },
+		120,
+	);
+	assert.ok(strip(configured).includes("Orchestrator (Neon → Hydrogen)"), configured);
+
+	const [, claudeExec] = renderLines(
+		orchInput,
+		{ cwd: "/tmp", orchestrator: { executor: "Claude Sonnet 5.5 (Medium)" } },
+		120,
+	);
+	assert.ok(strip(claudeExec).includes("Orchestrator (Neon → Sonnet 5.5)"), claudeExec);
+
+	const [, defaultExec] = renderLines(orchInput, { cwd: "/tmp", orchestrator: {} }, 120);
+	assert.ok(strip(defaultExec).includes("Orchestrator (Neon → Hydrogen)"), defaultExec);
+
+	const [, bareOrch] = renderLines(
+		{ model: { id: "orchestrator", display_name: "Orchestrator" } },
+		{ cwd: "/tmp", orchestrator: { planner: "Gemini 4 Carbon (High)", executor: "Gemini 4 Hydrogen (High)" } },
+		120,
+	);
+	assert.ok(strip(bareOrch).includes("Orchestrator (Carbon → Hydrogen)"), bareOrch);
+
+	const [, regular] = renderLines(
+		{ model: { id: "gemini-4-neon", display_name: "Gemini 4 Neon" } },
+		{ cwd: "/tmp", orchestrator: { planner: "Gemini 4 Neon (High)", executor: "Claude Sonnet 5.5 (Medium)" } },
+		120,
+	);
+	assert.ok(strip(regular).includes("Gemini 4 Neon") && !strip(regular).includes("→"), regular);
+});
+
+test("script reads orchestrator executor from settings.json in Orchestrator mode", () => {
+	const fakeHome = mkdtempSync(join(tmpdir(), "agy-sl-home-"));
+	const settingsDir = join(fakeHome, ".gemini", "antigravity-cli");
+	mkdirSync(settingsDir, { recursive: true });
+	writeFileSync(
+		join(settingsDir, "settings.json"),
+		JSON.stringify({ orchestrator: { planner: "Gemini 4 Neon (High)", executor: "Claude Sonnet 5.5 (Medium)" } }),
+	);
+	const payload = JSON.stringify({
+		terminal_width: 140,
+		workspace: { current_dir: tmpdir() },
+		model: { id: "orchestrator-neon", display_name: "Orchestrator (Neon)", effort: "high" },
+	});
+	const result = run(payload, tmpdir(), { HOME: fakeHome });
+	assert.equal(result.status, 0, result.stderr);
+	assert.ok(strip(result.stdout).includes("Orchestrator (Neon → Sonnet 5.5)"), result.stdout);
 });

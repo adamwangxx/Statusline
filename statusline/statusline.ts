@@ -2,10 +2,10 @@
 /**
  * Antigravity CLI (agy) two-row Starship status line matching pi-zxy-ui's
  * footer (~/code/agents/pi/pi-zxy-ui/src/footer) and cc-statusline
- * (~/code/agents/claude/statusline): cwd, git, runtime and the context bar on
- * row one; model with effort, vim mode, agent cycle mode, sandbox, active
- * subagents / tasks, cumulative output tokens, latest-request cache hit rate
- * and active-model quota remaining on row two. Replaces the built-in status
+ * (~/code/agents/claude/statusline): cwd basename, git, runtime and the context
+ * bar on row one; model with effort, vim mode, agent cycle mode, sandbox,
+ * active subagents / tasks, latest-request cache hit rate and active-model
+ * quota remaining on row two. Replaces the built-in status
  * line (`stack_with_default: false`).
  *
  * Antigravity CLI (1.5.17) spawns this via `sh -c` on store updates (throttled
@@ -84,7 +84,6 @@ const GLYPHS = {
 	context: "\uF0C9",
 	model: "\uF121",
 	thinking: "\uF0EB",
-	output: "\uF019",
 	cacheHit: "\uF1C0",
 	quota: "\uF0E4",
 } as const;
@@ -257,27 +256,10 @@ function formatCwd(cwd: string): string {
 
 const basename = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 
-/** Keep the first segment (e.g. ~) and as many trailing segments as fit. */
-function truncatePath(path: string, maxLen: number): string {
-	if (path.length <= maxLen) return path;
+function truncateName(name: string, maxLen: number): string {
+	if (name.length <= maxLen) return name;
 	if (maxLen <= 1) return ELLIPSIS.slice(0, maxLen);
-	const parts = path.split(sep);
-	if (parts.length <= 2) return `${path.slice(0, maxLen - 1)}${ELLIPSIS}`;
-	const tail: string[] = [];
-	let tailLen = 0;
-	for (let i = parts.length - 1; i >= 1; i--) {
-		const part = parts[i]!;
-		if (tailLen + part.length + 4 > maxLen) break;
-		tail.unshift(part);
-		tailLen += part.length + 1;
-	}
-	// No trailing segment fits behind the head: the basename says more than `~/…/`.
-	if (tail.length === 0) {
-		const base = basename(path);
-		return base.length <= maxLen ? base : `${base.slice(0, maxLen - 1)}${ELLIPSIS}`;
-	}
-	const result = `${parts[0]}${sep}${ELLIPSIS}${sep}${tail.join(sep)}`;
-	return result.length > maxLen ? `${result.slice(0, maxLen - 1)}${ELLIPSIS}` : result;
+	return `${name.slice(0, maxLen - 1)}${ELLIPSIS}`;
 }
 
 function stressColor(pct: number): Color {
@@ -493,6 +475,14 @@ function writeJsonAtomic(path: string, value: unknown): void {
 	}
 }
 
+function readOrchestratorSettings(
+	settingsPath = join(homedir(), ".gemini", "antigravity-cli", "settings.json"),
+): OrchestratorConfig | undefined {
+	const parsed = readJson<{ orchestrator?: unknown }>(settingsPath, {});
+	const orch = parsed.orchestrator;
+	return orch && typeof orch === "object" && !Array.isArray(orch) ? (orch as OrchestratorConfig) : undefined;
+}
+
 /**
  * Tracks which conversations have seen at least one cache read, mirroring Pi's
  * session-level cacheRead gate so warm-up writes stay hidden while a genuine
@@ -608,6 +598,24 @@ function modeSegment(input: StatusInput): string {
 	return fg(MODE_COLOR[mode.toLowerCase()] ?? "muted", mode);
 }
 
+export function shortModelName(raw: string): string {
+	let s = sanitizeDisplay(raw).trim();
+	if (!s) return "";
+	while (/\s*\([^)]*\)$/.test(s)) s = s.replace(/\s*\([^)]*\)$/, "").trim();
+	if (!s.includes(" ") && s.includes("-")) {
+		s = s.replace(/@.*$/, "");
+		s = s.replace(/-(?:extra-low|low|medium|high|xhigh|max|thinking)$/i, "");
+		s = s.replace(/^(?:gemini-4-|gemini-|claude-)/i, "");
+		s = s.replace(/(\d)-(\d)/g, "$1.$2");
+		return s
+			.split("-")
+			.filter(Boolean)
+			.map((tok) => (/^[a-z]/i.test(tok) && tok !== tok.toUpperCase() ? tok[0]!.toUpperCase() + tok.slice(1) : tok))
+			.join(" ");
+	}
+	return s.replace(/^(?:gemini\s+4\s+|gemini\s+|claude\s+)/i, "").trim();
+}
+
 function cleanModelName(raw: string, effort: string | undefined): string {
 	let name = raw.replace(/\s*\([^)]*context\)$/i, "").trim();
 	// If display_name still carries the effort in parens (e.g. "Gemini 4 Argon (Medium)"),
@@ -619,13 +627,33 @@ function cleanModelName(raw: string, effort: string | undefined): string {
 	return name || raw;
 }
 
-function modelSegment(input: StatusInput, withEffort = true): string {
+function modelColor(raw: string): Color {
+	const s = raw.toLowerCase();
+	if (s.includes("gemini")) return "link";
+	if (s.includes("claude")) return "warning";
+	if (s.includes("gpt")) return "success";
+	return "accent";
+}
+
+const ORCHESTRATOR_RE = /^Orchestrator(?:\s*\(([^)]+)\))?$/i;
+
+function formatOrchestratorName(name: string, orchestrator?: OrchestratorConfig): string {
+	const match = ORCHESTRATOR_RE.exec(name);
+	if (!match) return name;
+	const planner = sanitizeDisplay(match[1] ?? "").trim() || shortModelName(orchestrator?.planner ?? "");
+	const executor = shortModelName(orchestrator?.executor ?? "") || (orchestrator !== undefined ? "Hydrogen" : "");
+	if (planner && executor) return `Orchestrator (${planner} → ${executor})`;
+	if (planner) return `Orchestrator (${planner})`;
+	return name;
+}
+
+function modelSegment(input: StatusInput, withEffort = true, orchestrator?: OrchestratorConfig): string {
 	const rawEffort = sanitizeDisplay(input.model?.effort ?? "").toLowerCase();
 	const effort = rawEffort && rawEffort !== "off" ? rawEffort : undefined;
 	// Go's StatusLineModelInfo marshals unset display_name / id as "" (no omitempty), so fall back on empty strings.
 	const rawName = sanitizeDisplay(input.model?.display_name ?? "") || sanitizeDisplay(input.model?.id ?? "") || "no-model";
-	const name = cleanModelName(rawName, effort);
-	let text = withGlyph(fg("link", GLYPHS.model), fg("text", name));
+	const name = formatOrchestratorName(cleanModelName(rawName, effort), orchestrator);
+	let text = withGlyph(fg("link", GLYPHS.model), fg(modelColor(`${rawName} ${input.model?.id ?? ""}`), name));
 	if (effort && withEffort) {
 		text += `${fg("muted", " · ")}${fg(EFFORT_COLOR[effort] ?? "link", withGlyph(GLYPHS.thinking, effort))}`;
 	}
@@ -648,12 +676,6 @@ function tasksSegment(input: StatusInput): string {
 	const count = input.task_count ?? 0;
 	if (count <= 0) return "";
 	return fg("muted", `${count} ${count === 1 ? "task" : "tasks"}`);
-}
-
-function outputSegment(input: StatusInput): string {
-	const out = input.context_window?.total_output_tokens ?? 0;
-	if (out <= 0) return "";
-	return fg("success", withGlyph(GLYPHS.output, fmtTokens(out)));
 }
 
 /**
@@ -718,6 +740,7 @@ export function selectQuotaBuckets(input: StatusInput, now = Date.now()): Select
 
 	const id = (input.model?.id ?? "").trim().toLowerCase();
 	const display = (input.model?.display_name ?? "").trim().toLowerCase();
+
 	const pickTightest = (list: typeof entries): SelectedQuota => {
 		const sorted = [...list].sort(([, a], [, b]) => {
 			const diff = a.remaining_fraction! - b.remaining_fraction!;
@@ -743,6 +766,12 @@ export function selectQuotaBuckets(input: StatusInput, now = Date.now()): Select
 		};
 	};
 
+	// agy buckets third-party models (Claude, GPT-OSS, …) under shared `3p-*` keys rather than a
+	// per-family name, so a non-Gemini model would match nothing by tokens; route it to them.
+	if (!`${id} ${display}`.includes("gemini")) {
+		const thirdParty = entries.filter(([k]) => /^3p(?:$|[^a-z0-9])/i.test(k));
+		if (thirdParty.length > 0) return splitWindows(thirdParty);
+	}
 	const exact = entries.filter(([key]) => {
 		const k = key.toLowerCase();
 		return (id && k === id) || (display && k === display);
@@ -795,19 +824,20 @@ function quotaSegment(input: StatusInput, now: number): string {
 	const weeklyPct = weekly ? Math.round(weekly.fraction * 100) : undefined;
 	const leadPct = primaryPct ?? weeklyPct;
 	if (leadPct === undefined) return "";
-	const parts: string[] = [];
-	if (primary && primaryPct !== undefined) {
-		const pctText = fg(quotaColor(primaryPct), `${primaryPct}%`);
-		parts.push(
-			primary.resetInSeconds
-				? `${pctText} ${fg("muted", formatDuration(primary.resetInSeconds * 1000))}`
-				: pctText,
-		);
-	}
-	if (weeklyPct !== undefined) {
-		parts.push(fg(quotaColor(weeklyPct), `${weeklyPct}%`));
-	}
+	const formatQuota = (bucket: SelectedQuota | undefined, pct: number | undefined): string | undefined => {
+		if (!bucket || pct === undefined) return undefined;
+		const pctText = fg(quotaColor(pct), `${pct}%`);
+		return bucket.resetInSeconds
+			? `${pctText} ${fg("muted", formatDuration(bucket.resetInSeconds * 1000))}`
+			: pctText;
+	};
+	const parts = [formatQuota(primary, primaryPct), formatQuota(weekly, weeklyPct)].filter((p): p is string => Boolean(p));
 	return withGlyph(fg(quotaColor(leadPct), GLYPHS.quota), parts.join(fg("muted", " · ")));
+}
+
+export interface OrchestratorConfig {
+	planner?: string;
+	executor?: string;
 }
 
 export interface Probes {
@@ -816,21 +846,21 @@ export interface Probes {
 	runtime?: RuntimeInfo | null;
 	/** True once this conversation has recorded at least one cache read. */
 	seenCacheRead?: boolean;
+	orchestrator?: OrchestratorConfig;
 }
 
 export function renderLines(input: StatusInput, probes: Probes, width: number, now = Date.now()): [string, string] {
-	const cwd = sanitizeDisplay(formatCwd(probes.cwd)) || "~";
+	const cwd = sanitizeDisplay(basename(formatCwd(probes.cwd))) || "~";
 	const maxCwd = Math.min(30, Math.max(10, Math.floor(width * 0.4)));
 	const cwdHead = withGlyph(fg("link", GLYPHS.cwd), "");
 	const context = contextSegment(input);
 
 	// Line 1 shed order (pi-zxy-ui/STYLE.md §3.11):
-	// cwd → basename (1), runtime (2), context bar → percentage (3), git (4), cwd (5); percentage stays (6).
+	// runtime (2), context bar → percentage (3), git (4), cwd (5); percentage stays (6).
 	const line1 = layoutRow(
 		[
 			{
-				text: `${cwdHead}${fg("accent", truncatePath(cwd, maxCwd))}`,
-				compact: { text: `${cwdHead}${fg("accent", basename(cwd))}`, priority: 1 },
+				text: `${cwdHead}${fg("accent", truncateName(cwd, maxCwd))}`,
 				priority: 5,
 			},
 			{ text: probes.git ? gitSegment(probes.git) : "", priority: 4 },
@@ -841,12 +871,12 @@ export function renderLines(input: StatusInput, probes: Probes, width: number, n
 		" ",
 	);
 
-	const fullModel = modelSegment(input, true);
-	const bareModel = modelSegment(input, false);
+	const fullModel = modelSegment(input, true, probes.orchestrator);
+	const bareModel = modelSegment(input, false, probes.orchestrator);
 	const seenCacheRead = probes.seenCacheRead ?? (input.context_window?.current_usage?.cache_read_input_tokens ?? 0) > 0;
 
 	// Line 2 shed order (aligned with pi-zxy-ui line 2: model anchored on the left):
-	// stats drop from the right (quota 1, cache hit 2, output 3), then trailing
+	// stats drop from the right (quota 1, cache hit 2), then trailing
 	// statuses from the right (tasks 4, subagents 5, sandbox 6, mode 7, vim 8),
 	// then effort (9); bare model stays (10).
 	const line2 = layoutRow(
@@ -861,7 +891,6 @@ export function renderLines(input: StatusInput, probes: Probes, width: number, n
 			{ text: sandboxSegment(input), priority: 6 },
 			{ text: subagentsSegment(input), priority: 5 },
 			{ text: tasksSegment(input), priority: 4 },
-			{ text: outputSegment(input), priority: 3, right: true },
 			{ text: cacheSegment(input, seenCacheRead), priority: 2, right: true },
 			{ text: quotaSegment(input, now), priority: 1, right: true },
 		],
@@ -906,8 +935,10 @@ async function main(): Promise<void> {
 		input.conversation_id,
 		input.context_window?.current_usage?.cache_read_input_tokens ?? 0,
 	);
+	const rawModel = input.model?.display_name || input.model?.id || "";
+	const orchestrator = /^Orchestrator\b/i.test(rawModel.trim()) ? (readOrchestratorSettings() ?? {}) : undefined;
 
-	const [line1, line2] = renderLines(input, { cwd, git: next.git, runtime, seenCacheRead }, width);
+	const [line1, line2] = renderLines(input, { cwd, git: next.git, runtime, seenCacheRead, orchestrator }, width);
 	// Prefix one space so both rows align with agy's built-in status line padding.
 	process.stdout.write(` ${line1}\n ${line2}\n`);
 }
