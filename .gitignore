@@ -1,4 +1,6 @@
+.DS_Store
 node_modules
 
-# 覆盖全局 ~/.gitignore 的忽略，使根级规则文件可提交
+# 覆盖全局 ~/.gitignore 的忽略，使规则文件可提交
 !AGENTS.md
+!Antigravity/AGENTS.md
