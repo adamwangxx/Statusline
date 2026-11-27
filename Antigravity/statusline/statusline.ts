@@ -280,7 +280,6 @@ export interface GitStatus {
 	staged: number;
 	modified: number;
 	untracked: number;
-	stashed: number;
 	conflicted: number;
 	renamed: number;
 	deleted: number;
@@ -288,9 +287,9 @@ export interface GitStatus {
 	state?: string;
 }
 
-/** Parse `git status --porcelain=v2 --branch --show-stash` (one spawn for branch, ahead/behind, stash). */
+/** Parse `git status --porcelain=v2 --branch` (one spawn for branch and ahead/behind). */
 export function parseGitStatus(stdout: string): GitStatus {
-	const status: GitStatus = { ahead: 0, behind: 0, staged: 0, modified: 0, untracked: 0, stashed: 0, conflicted: 0, renamed: 0, deleted: 0 };
+	const status: GitStatus = { ahead: 0, behind: 0, staged: 0, modified: 0, untracked: 0, conflicted: 0, renamed: 0, deleted: 0 };
 	let oid: string | undefined;
 	let detached = false;
 	for (const line of stdout.split("\n")) {
@@ -308,7 +307,7 @@ export function parseGitStatus(stdout: string): GitStatus {
 					status.ahead = Number(ab[1]);
 					status.behind = Number(ab[2]);
 				}
-			} else if (key === "stash") status.stashed = Number.parseInt(value, 10) || 0;
+			}
 			continue;
 		}
 		// `1 XY` changed, `2 XY` renamed/copied, `u XY` unmerged, `? path` untracked; `.` is an unchanged side.
@@ -381,7 +380,7 @@ async function readGitStatus(cwd: string): Promise<GitStatus | null | undefined>
 		// concurrent `git add` / `commit` from the agent or the user.
 		const { stdout } = await execFileAsync(
 			"git",
-			["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--show-stash"],
+			["--no-optional-locks", "status", "--porcelain=v2", "--branch"],
 			{ cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 },
 		);
 		return { ...parseGitStatus(stdout), state: readGitState(gitDir) };
@@ -563,7 +562,6 @@ function gitSegment(git: GitStatus): string {
 	add(git.renamed, "»", "warning");
 	add(git.staged, "+", "success");
 	add(git.untracked, "?", "muted");
-	add(git.stashed, "$", "muted");
 	if (git.ahead > 0 && git.behind > 0) marks.push(fg("warning", `⇕${git.ahead}/${git.behind}`));
 	else if (git.ahead > 0) marks.push(fg("success", `↑${git.ahead}`));
 	else if (git.behind > 0) marks.push(fg("warning", `↓${git.behind}`));

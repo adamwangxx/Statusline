@@ -1,0 +1,18 @@
+{
+  "name": "agy-statusline",
+  "displayName": "AGY Statusline",
+  "version": "0.1.0",
+  "description": "A two-row Antigravity CLI (agy) status line mirroring pi-zxy-ui's Starship footer and cc-statusline, with zero external dependencies.",
+  "suggestedPrompts": [
+    "Set up and enable the agy-statusline status line for Antigravity CLI"
+  ],
+  "author": {
+    "name": "adamwangxx",
+    "url": "https://github.com/adamwangxx"
+  },
+  "homepage": "https://github.com/adamwangxx/Statusline",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/adamwangxx/Statusline"
+  }
+}
